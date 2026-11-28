@@ -211,6 +211,26 @@ out=$(HOME="$sl" python3 bin/usage-advisor.py --risk high --tries 1 --apply)
     && ok "usage-advisor --apply sets the defaults and prints the resume command" || bad "usage-advisor --apply: $out $(cat "$sl/.claude/settings.json")"
 rm -rf "$sl"
 
+# tracker/pre-commit: the secret guard refuses a staged private key, a listed live value and a
+# NEVER_COMMIT path; the shell lint refuses `| grep -q` under pipefail (SIGPIPE 141 at random);
+# clean commits pass. (The key header is split here so the sanitize scan doesn't flag this file.)
+pc=$(mktemp -d); git -C "$pc" init -q; git -C "$pc" config user.email t@t; git -C "$pc" config user.name t
+mkdir -p "$pc/.githooks" "$pc/tools"; cp tracker/pre-commit "$pc/.githooks/"; cp tracker/tracker.py "$pc/tools/"
+git -C "$pc" config core.hooksPath .githooks; printf 'LIVE-CANARY-0123456789\n' > "$pc/.secret-values"
+pcc() {  # pcc FILE CONTENT: the commit's exit code (a refused file is unstaged again)
+    mkdir -p "$pc/$(dirname "$1")"; printf '%b\n' "$2" > "$pc/$1"; git -C "$pc" add -f "$1"
+    (cd "$pc" && SECRET_VALUES_FILE=.secret-values NEVER_COMMIT='^data/' git commit -qm t >/dev/null 2>"$pc/err"); local r=$?
+    [ $r = 0 ] || git -C "$pc" rm -q --cached -f "$1" >/dev/null; return $r; }
+key="-----BEGIN PRIV""ATE KEY-----\nMIGH\n-----END PRIV""ATE KEY-----"
+pcc ok.txt "hello" && ok "pre-commit: clean commit passes" || bad "pre-commit: clean commit refused: $(cat "$pc/err")"
+pcc k.txt "$key" && bad "pre-commit: private key committed" || { grep -q "private key in k.txt" "$pc/err" && ok "pre-commit: private key refused" || bad "pre-commit key: $(cat "$pc/err")"; }
+pcc notes.md "it is LIVE-CANARY-0123456789 here" && bad "pre-commit: live value committed" || { grep -q "is in notes.md" "$pc/err" && ok "pre-commit: listed live value refused" || bad "pre-commit value: $(cat "$pc/err")"; }
+pcc data/x.txt "x" && bad "pre-commit: NEVER_COMMIT path committed" || { grep -q "matches NEVER_COMMIT" "$pc/err" && ok "pre-commit: NEVER_COMMIT path refused" || bad "pre-commit path: $(cat "$pc/err")"; }
+pcc t.sh 'set -euo pipefail\nls | grep -q x' && bad "pre-commit: grep -q under pipefail committed" || { grep -q "shell lint" "$pc/err" && ok "pre-commit: grep -q under pipefail refused" || bad "pre-commit lint: $(cat "$pc/err")"; }
+pcc u.sh 'set -euo pipefail\n[ "$(ls | grep -c x)" -gt 0 ]\nls | grep -q y  # pipefail-ok' && pcc v.sh 'set -u\nls | grep -q x' \
+    && ok "pre-commit: grep -c, a marked line, and grep -q without pipefail pass" || bad "pre-commit lint false positive: $(cat "$pc/err")"
+rm -rf "$pc"
+
 tests/sanitize.sh || fail=1
 
 [ $fail = 0 ] && echo "all passed" || { echo "failures"; exit 1; }

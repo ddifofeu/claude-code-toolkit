@@ -1,16 +1,63 @@
 #!/bin/bash
-# Git pre-commit hook: the tracker check, then your regression tests.
+# Git pre-commit hook: the tracker check, a secret guard, a shell lint, then your regression tests.
 # Install in a repository: copy to .githooks/pre-commit, `git config core.hooksPath .githooks`,
 # and put tracker.py where TRACKER points (default tools/tracker.py).
 # Add one line per area: `if touches '^src/'; then run "unit tests" make test; fi`.
+#
+# Optional, per repository (environment, or set the defaults below):
+#   NEVER_COMMIT         regex of paths that must never be committed, e.g. '^(data|secrets)/'
+#   SECRET_VALUES_FILE   a gitignored file of live secret values, one per line (test canaries, keys):
+#                        a staged file containing any of them is refused
 set -u
 cd "$(git rev-parse --show-toplevel)"
 TRACKER=${TRACKER:-tools/tracker.py}
-staged=$(git diff --cached --name-only)
+NEVER_COMMIT=${NEVER_COMMIT:-}
+SECRET_VALUES_FILE=${SECRET_VALUES_FILE:-}
+staged=$(git diff --cached --name-only --diff-filter=ACM)
 touches() { grep -qE "$1" <<< "$staged"; }
 run() { echo "pre-commit: $1"; shift; "$@" || { echo "pre-commit: FAILED: $*" >&2; exit 1; }; }
 
 run "tracker" python3 "$TRACKER" check
+
+# Secret guard: reads the staged content (what gets committed), not the working tree.
+secret_guard() {
+    local bad=0 f v
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        if [ -n "$NEVER_COMMIT" ] && grep -qE "$NEVER_COMMIT" <<< "$f"; then
+            echo "secret guard: $f matches NEVER_COMMIT ($NEVER_COMMIT)" >&2; bad=1; continue
+        fi
+        if git show ":$f" 2>/dev/null | grep -aqE -- '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----'; then
+            echo "secret guard: private key in $f" >&2; bad=1
+        fi
+        if [ -n "$SECRET_VALUES_FILE" ] && [ -f "$SECRET_VALUES_FILE" ]; then
+            while IFS= read -r v; do
+                [ -n "$v" ] && git show ":$f" 2>/dev/null | grep -aqF -- "$v" \
+                    && { echo "secret guard: a value from $SECRET_VALUES_FILE is in $f" >&2; bad=1; }
+            done < "$SECRET_VALUES_FILE"
+        fi
+    done <<< "$staged"
+    return $bad
+}
+run "secret guard" secret_guard
+
+# Shell lint: under `set -o pipefail`, `cmd | grep -q` fails at random: grep -q exits at the first
+# match, the writer dies of SIGPIPE (141), and pipefail reports the whole pipeline as failed.
+# Use `[ "$(cmd | grep -c x)" -gt 0 ]` or `grep -q x <<< "$(cmd)"`, or mark a safe line pipefail-ok.
+pipefail_lint() {
+    local bad=0 f
+    while IFS= read -r f; do
+        case "$f" in *.sh|*.bash) ;; *) continue ;; esac
+        git show ":$f" 2>/dev/null | grep -qE 'set -[a-zA-Z]*o pipefail' || continue
+        if git show ":$f" 2>/dev/null | grep -nE '\|[[:space:]]*grep[[:space:]]+(-[A-Za-z]*q|--quiet)' | grep -v 'pipefail-ok' >&2; then
+            echo "shell lint: $f sets pipefail and pipes into grep -q (SIGPIPE, exit 141)" >&2
+            bad=1
+        fi
+    done <<< "$staged"
+    return $bad
+}
+run "shell lint" pipefail_lint
+
 # Examples:
 # if touches '^(src|tests)/'; then run "unit tests" python3 -m pytest -q; fi
 # if touches '^app/'; then run "unit tests" ./gradlew -q testDebugUnitTest; fi
