@@ -4,6 +4,7 @@
     tracker.py list [STATUS...]   entries by status (default: all but verified/wontfix)
     tracker.py new bug|change "Title" [reported-by]
     tracker.py check              fails on a bad entry (run it before every commit)
+    tracker.py merge BASE OURS THEIRS   git merge driver for tracker/*.md (see below)
 
 It works on the git repository of the current directory. IDs are PREFIX-NNN; the prefix comes
 from TRACKER_PREFIX, else from the existing entries, else "T". A new number is past every one used
@@ -21,6 +22,13 @@ An entry starts with a header block:
 
 then "## History", one dated line per change of status. A fixed entry that breaks again is
 reopened (status back to open, a "reopened" history line), never filed anew.
+
+Merging: git's union driver keeps both sides of a conflicting hunk, so two branches that change
+neighbouring header lines (one sets status, the other drops blocker) leave fields twice. Register this
+driver instead (.gitattributes: `tracker/*.md merge=tracker`; git config merge.tracker.driver
+"python3 tools/tracker.py merge %O %A %B"): each header field merges three-way on its own, the
+history keeps both sides' new lines, and only a field both sides changed differently stops the merge
+(both lines kept, exit 1).
 """
 import datetime
 import re
@@ -140,12 +148,75 @@ def new(kind: str, title: str, who: str) -> None:
     print(path.relative_to(ROOT))
 
 
+def _parts(text: str) -> tuple[str, list[tuple[str, str]], list[str]]:
+    lines = text.rstrip("\n").split("\n") if text else [""]
+    fields, i = [], 1
+    while i < len(lines):
+        m = FIELD.match(lines[i]) if lines[i].strip() and not lines[i].startswith("#") else None
+        if not m:
+            break
+        fields.append((m.group(1), m.group(2)))
+        i += 1
+    return lines[0], fields, lines[i:]
+
+
+def merge_text(base: str, ours: str, theirs: str) -> tuple[str, list[str]]:
+    """Three-way merge of one entry: (text, fields changed differently on both sides)."""
+    b, o, t = _parts(base), _parts(ours), _parts(theirs)
+
+    def pick(bv, ov, tv):
+        if ov == tv:
+            return ov, False
+        if ov == bv:
+            return tv, False
+        if tv == bv:
+            return ov, False
+        return ov, True
+
+    clashes = []
+    title, clash = pick(b[0] if base else None, o[0], t[0])
+    if clash:
+        clashes.append("title")
+    get = lambda e, k: next((v for key, v in e[1] if key == k), None)
+    keys = [k for k, _ in o[1]] + [k for k, _ in t[1] if k not in {k2 for k2, _ in o[1]}]
+    header = []
+    for k in keys:
+        ov, tv = get(o, k), get(t, k)
+        v, clash = pick(get(b, k), ov, tv)
+        if clash:
+            clashes.append(k)
+            header += [f"{k}: {x}" for x in (ov, tv) if x is not None]
+        elif v is not None:
+            header.append(f"{k}: {v}")
+    rest, seen = list(o[2]), set(b[2]) | set(o[2])
+    for line in t[2]:
+        if line not in seen:
+            rest.append(line)
+            seen.add(line)
+    return "\n".join([title] + header + rest) + "\n", clashes
+
+
+def merge(base_path: str, ours_path: str, theirs_path: str) -> int:
+    try:
+        base = Path(base_path).read_text()
+    except OSError:
+        base = ""
+    text, clashes = merge_text(base, Path(ours_path).read_text(), Path(theirs_path).read_text())
+    Path(ours_path).write_text(text)
+    if clashes:
+        print(f"tracker merge: {', '.join(clashes)} changed on both sides: both lines kept, keep one", file=sys.stderr)
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args[:1] == ["check"]:
         sys.exit(check())
     elif args[:1] == ["new"] and len(args) >= 3:
         new(args[1], args[2], args[3] if len(args) > 3 else "owner")
+    elif args[:1] == ["merge"] and len(args) == 4:
+        sys.exit(merge(args[1], args[2], args[3]))
     elif args[:1] == ["list"]:
         show(args[1:])
     else:

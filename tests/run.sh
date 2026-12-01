@@ -62,6 +62,27 @@ out=$(cd "$r3" && python3 "$OLDPWD/tracker/tracker.py" check 2>&1)
 [ $? -ne 0 ] && echo "$out" | grep -q "status: given twice" && ok "tracker rejects a header field given twice" || bad "tracker accepts a header field given twice: $out"
 rm -rf "$r3"
 
+# tracker.py merge, the git merge driver: two branches changing neighbouring header fields merge with
+# each field once and both histories (git's union driver doubled them); a field both changed stops.
+r4=$(mktemp -d); tk="$PWD/tracker/tracker.py"
+g4() { git -C "$r4" -c user.email=t@t -c user.name=t "$@"; }
+g4 init -q; g4 config merge.tracker.driver "python3 $tk merge %O %A %B"
+mkdir -p "$r4/tracker"; echo 'tracker/*.md merge=tracker' > "$r4/.gitattributes"
+printf '# T-001 x\nkind: bug\nstatus: blocked\nreported: 2026-01-01, t\nblocker: owner: which?\nrecommend: a\ntest: -\nfixed-in: -\n\n## History\n- open\n' > "$r4/tracker/T-001-x.md"
+g4 add -A; g4 commit -qm base; g4 branch -q work
+sed -i 's/^status: blocked/status: in-progress/; /^blocker:/d' "$r4/tracker/T-001-x.md"; echo '- owner answered' >> "$r4/tracker/T-001-x.md"; g4 commit -qam main
+g4 checkout -q work; sed -i 's/^recommend: a/recommend: b/; s/^test: -/test: t::x/' "$r4/tracker/T-001-x.md"; echo '- tested' >> "$r4/tracker/T-001-x.md"; g4 commit -qam work
+g4 checkout -q -; g4 merge -q --no-edit work >/dev/null 2>&1
+m="$r4/tracker/T-001-x.md"
+[ "$(grep -c '^recommend:\|^status:\|^test:' "$m")" = 3 ] && grep -qx 'recommend: b' "$m" && grep -qx 'status: in-progress' "$m" && ! grep -q '^blocker:' "$m" \
+  && [ "$(tail -2 "$m" | tr '\n' '|')" = "- owner answered|- tested|" ] \
+  && ok "tracker merge: neighbouring header changes, each field once, both histories" || bad "tracker merge: $(cat "$m")"
+g4 checkout -qb a; sed -i 's/^status: in-progress/status: fixed/' "$m"; g4 commit -qam a
+g4 checkout -qb b HEAD~1; sed -i 's/^status: in-progress/status: wontfix/' "$m"; g4 commit -qam b
+if g4 merge -q --no-edit a >/dev/null 2>&1; then bad "tracker merge: a field changed on both sides merged silently"
+else [ "$(grep -c '^status:' "$m")" = 2 ] && ok "tracker merge: a field changed on both sides stops, both lines kept" || bad "tracker merge clash: $(cat "$m")"; fi
+rm -rf "$r4"
+
 # The pre-commit framework hook points at an executable tracker.
 grep -q "entry: tracker/tracker.py check" .pre-commit-hooks.yaml && [ -x tracker/tracker.py ] \
     && ok "pre-commit framework hook" || bad "pre-commit framework hook"

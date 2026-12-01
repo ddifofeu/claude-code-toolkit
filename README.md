@@ -241,10 +241,21 @@ fixed-in: 3f2a9c1
 `check` fails when a fixed or verified entry names no regression test, names a file that doesn't
 exist, or names a test the file no longer contains, so a deleted test can't slip through.
 
+Branches that edit the same entry merge through the tracker's own driver. Git's `union` driver
+keeps both sides of a conflicting hunk, so one branch setting `status:` while another drops
+`blocker:` on the next line leaves fields twice. With the driver, each header field merges
+three-way on its own, both sides' history lines are kept, and only a field both branches changed
+differently stops the merge:
+
+```bash
+echo 'tracker/*.md merge=tracker' >> .gitattributes
+git config merge.tracker.driver "python3 tools/tracker.py merge %O %A %B"   # once per clone
+```
+
 ## Tests
 
 `tests/run.sh` checks the guard cases and its hit log, `procs.sh` against itself, the tracker's
-rejections, the pre-commit framework hook, the web-session repo hook, the promise guard, `budget-scan`,
+rejections and merge driver, the pre-commit framework hook, the web-session repo hook, the promise guard, `budget-scan`,
 the heavy-step guard (with a fake `ssh` and load, no other machine) and the sanitisation scan.
 
 Tests that run from a git pre-commit hook inherit `GIT_DIR` and `GIT_INDEX_FILE`, so their own git
