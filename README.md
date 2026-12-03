@@ -15,6 +15,7 @@ file short because it costs tokens in every session.
 | **Blocked by a hook** | [`bash-guards.py`](hooks/bash-guards.py) refuses known-bad Bash commands and names the safe alternative | `pkill -f worker` can match the shell running it. Also refuses git commands that skip hooks |
 | **Blocked by a hook, when configured** | [`heavy-guard.py`](hooks/heavy-guard.py) refuses a heavy step (a release build, a full test suite) while this machine is busy and a peer is idle, naming the line that runs it there | `cargo test --release` at load 20 on 32 cores while a build machine idles. Off until `~/.claude/heavy-guard.json` exists |
 | **Sent back once by a hook** | [`promise-guard.py`](hooks/promise-guard.py) returns a turn that ends on a promise with nothing started | "I'll start it now" with no tool call |
+| **Sent back once by a project hook** | [`tracker.py stop`](#the-owners-questions) raises each new owner question in the tracker once, and never one the owner already answered | A question answered at 08:23 raised again at 08:27; an agent's stale worktree copy raising an answered question |
 | **Blocked by a hook** | [`away-guard.py`](hooks/away-guard.py) refuses a question dialog once the user's last message is 30 minutes old (`AWAY_GUARD_MIN`; a wakeup's or cron's own prompt coming back is not the user): the question is noted and asked when they write again | A dialog asked at 03:30 that held the session until 08:00 |
 | **Checked at commit** | The [tracker](tracker/tracker.py) check, the [pre-commit](tracker/pre-commit) secret guard and shell lint, and the [sanitisation scan](tests/sanitize.sh) for repositories that use it | A fixed bug whose regression test was deleted; a test commit carrying a private key; `cmd \| grep -q` failing at random under `pipefail` |
 | **Run on demand** | [`budget-scan.py`](bin/budget-scan.py), [`supervise.sh`](bin/supervise.sh), [`usage-advisor.py`](bin/usage-advisor.py), [`statusline.sh`](bin/statusline.sh) | Tests that assert a wall-clock time budget |
@@ -27,7 +28,7 @@ known mistakes but can't prevent mistakes in general.
 
 A small personal toolkit, started in November 2026 and still changing.
 
-- **Tests:** `tests/run.sh` passed on 2026-11-28 on Linux (46 checks), including all bash-guard and
+- **Tests:** `tests/run.sh` passed on 2026-12-03 on Linux (56 checks), including all bash-guard and
   heavy-guard cases and the away guard's. macOS is intended but has no recorded test run.
 - **Effect:** guards log their blocks locally for pruning. The repository publishes no figures on
   how often they fire or how many mistakes they prevent.
@@ -252,10 +253,47 @@ echo 'tracker/*.md merge=tracker' >> .gitattributes
 git config merge.tracker.driver "python3 tools/tracker.py merge %O %A %B"   # once per clone
 ```
 
+### The owner's questions
+
+A question for the owner is an entry with `status: blocked` and `blocker: owner: <the question>`.
+`tracker.py questions` lists them, and `tracker.py stop`, as the project's Stop hook, ends a turn once
+with each one not raised before, so it is asked at once instead of waiting in a file. Add it to the
+project's `.claude/settings.json` (per project, like the tracker; not installed globally):
+
+```json
+{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python3 tools/tracker.py stop", "timeout": 10}]}]}}
+```
+
+- **Every worktree is read**, each entry from the copy changed last, so a question an agent files in
+  its own worktree goes up before it is merged.
+- **An answered question is not raised again.** It is set aside when the entry's last history line
+  is the owner's (`- DATE owner...` or `- DATE the owner...`) after a `- DATE blocked...` line: the
+  answer was recorded and the blocker left holding the next step. A new question files a line of
+  its own after the answer, so it is still asked. It is also set aside when the newest copy lacks an
+  owner's answer that the integration branch's copy records (an agent's worktree that never saw the
+  answer): the integration branch's copy stands. That branch is `TRACKER_INTEGRATION`, by default
+  the repository's default branch (`origin/HEAD`, else `main` or `master`).
+- **Not while the user is away:** when the [away guard](hooks/away-guard.py) would refuse the dialog
+  (the user last wrote 30 minutes ago or more), new questions wait, unmarked, for the first stop
+  after they write again.
+- **Memory by question, not by entry:** what was raised is kept as entry id plus a hash of the
+  question's text (`tracker-asked` in the git folder, or `TRACKER_ASKED`), so a second question
+  on an entry asked before goes up too.
+
+### The slip log
+
+`tracker.py slip KIND DETAIL [--at ID|FILE]` appends one JSON line, `{"t": UTC, "kind", "at",
+"detail"}`, to `tracker-slips.jsonl` in the repository's git folder (shared by its worktrees, never
+committed; `~/.claude/tracker-slips.jsonl` outside a repository; `TRACKER_SLIPS` overrides it). The
+Stop hook logs each answered question it held back (`asked twice`, once per entry and question), the
+pre-commit hook each refusal (`commit refused`), and a session what only it sees (`owner correction`,
+`agent report wrong`). Read it now and then: a slip that keeps coming back is the next guard to write.
+
 ## Tests
 
 `tests/run.sh` checks the guard cases and its hit log, `procs.sh` against itself, the tracker's
-rejections and merge driver, the pre-commit framework hook, the web-session repo hook, the promise guard, `budget-scan`,
+rejections and merge driver, the owner-question Stop hook (two replayed slips in
+`tests/fixtures/questions`) and the slip log, the pre-commit framework hook, the web-session repo hook, the promise guard, `budget-scan`,
 the heavy-step guard (with a fake `ssh` and load, no other machine) and the sanitisation scan.
 
 Tests that run from a git pre-commit hook inherit `GIT_DIR` and `GIT_INDEX_FILE`, so their own git

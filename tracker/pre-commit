@@ -15,7 +15,9 @@ NEVER_COMMIT=${NEVER_COMMIT:-}
 SECRET_VALUES_FILE=${SECRET_VALUES_FILE:-}
 staged=$(git diff --cached --name-only --diff-filter=ACM)
 touches() { grep -qE "$1" <<< "$staged"; }
-run() { echo "pre-commit: $1"; shift; "$@" || { echo "pre-commit: FAILED: $*" >&2; exit 1; }; }
+# A refusal is also a line in the tracker's slip log (an older tracker.py without `slip` stays silent).
+run() { echo "pre-commit: $1"; local what=$1; shift; "$@" || { echo "pre-commit: FAILED: $*" >&2
+    python3 "$TRACKER" slip "commit refused" "$what: $*" --at "$(git branch --show-current)" >/dev/null 2>&1; exit 1; }; }
 
 run "tracker" python3 "$TRACKER" check
 

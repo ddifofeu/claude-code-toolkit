@@ -5,6 +5,9 @@
     tracker.py new bug|change "Title" [reported-by]
     tracker.py check              fails on a bad entry (run it before every commit)
     tracker.py merge BASE OURS THEIRS   git merge driver for tracker/*.md (see below)
+    tracker.py questions          the owner's open questions, read across every worktree
+    tracker.py stop               Stop hook: a new owner question blocks the turn once (see below)
+    tracker.py slip KIND DETAIL [--at ID|FILE]   one line in the slip log (see below)
 
 It works on the git repository of the current directory. IDs are PREFIX-NNN; the prefix comes
 from TRACKER_PREFIX, else from the existing entries, else "T". A new number is past every one used
@@ -29,14 +32,38 @@ driver instead (.gitattributes: `tracker/*.md merge=tracker`; git config merge.t
 "python3 tools/tracker.py merge %O %A %B"): each header field merges three-way on its own, the
 history keeps both sides' new lines, and only a field both sides changed differently stops the merge
 (both lines kept, exit 1).
+
+The owner's questions: entries with `status: blocked` and `blocker: owner: <the question>`. They are
+read across every worktree, each entry from the copy changed last, so a question filed in an agent's
+worktree goes up before it is merged. `stop`, as a project's Stop hook, ends the turn once with the
+questions not raised before, remembered by entry and question text (TRACKER_ASKED names the file), so
+a second question on the same entry is raised too. While the away guard says the user is away, they wait for the first stop
+after the user writes. A question already answered is set aside:
+  (a) the entry's last history line is the owner's ("- DATE owner..." or "- DATE the owner..."),
+      after a "- DATE blocked..." line: the answer was recorded and the blocker left holding the next
+      step. A new question files a line of its own after the answer, so it is still asked;
+  (b) the newest copy lacks an owner's answer that the integration branch's copy records
+      (TRACKER_INTEGRATION, default the repository's default branch; its worktree's file, else its
+      committed one): that copy is behind, and the integration branch's stands. Answers match by
+      date and quoted answer ("Take A"), so the same answer in other words is not behind.
+Each question set aside that would have gone up is logged once as an "asked twice" slip.
+
+The slip log: one JSON line per slip, {"t": UTC, "kind", "at": entry or file, "detail": one line},
+for a periodic look at what keeps going wrong. TRACKER_SLIPS names the file; the default is
+tracker-slips.jsonl in the repository's git folder (shared by its worktrees, never committed), or
+~/.claude/tracker-slips.jsonl outside a repository. The Stop hook and the pre-commit hook write to it;
+a session logs what only it sees: `tracker.py slip "owner correction" "..." --at T-012`.
 """
 import datetime
+import hashlib
+import json
 import re
 import sys
 from pathlib import Path
 
 import os
 import subprocess
+import time
 
 ROOT = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip() or ".")
 DIR = ROOT / "tracker"
@@ -209,6 +236,221 @@ def merge(base_path: str, ours_path: str, theirs_path: str) -> int:
     return 0
 
 
+def _git(*a: str) -> str:
+    try:
+        return subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True, timeout=10).stdout.strip()
+    except Exception:
+        return ""
+
+
+def _state(env: str, name: str) -> Path:
+    """A local state file: $env, else NAME in the git folder all worktrees share, else in ~/.claude."""
+    if os.environ.get(env):
+        return Path(os.environ[env])
+    common = _git("rev-parse", "--git-common-dir")
+    return (ROOT / common).resolve() / name if common else Path.home() / ".claude" / name
+
+
+def slip(kind: str, detail: str, at: str = "", once: bool = False):
+    """One line in the slip log. `once`: not again when the same kind, entry and detail are logged."""
+    path = _state("TRACKER_SLIPS", "tracker-slips.jsonl")
+    row = {"t": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+           "kind": " ".join(kind.split()), "at": at, "detail": " ".join(str(detail).split())[:400]}
+    try:
+        if once and path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                try:
+                    old = json.loads(line)
+                except ValueError:
+                    continue
+                if (old.get("kind"), old.get("at"), old.get("detail")) == (row["kind"], at, row["detail"]):
+                    return None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+    except OSError:
+        return None
+    return row
+
+
+HISTORY = re.compile(r"- \d{4}-\d\d-\d\d\b")
+OWNER_LINE = re.compile(r"- \d{4}-\d\d-\d\d (the )?owner\b", re.I)
+BLOCKED_LINE = re.compile(r"- \d{4}-\d\d-\d\d blocked\b", re.I)
+ENTRY_FILE = re.compile(r"([A-Z][A-Z0-9]*-\d{3,})(?:-.*)?\.md$")
+
+
+def history(text: str) -> list[str]:
+    return [l.rstrip() for l in text.splitlines() if HISTORY.match(l)]
+
+
+def answer_key(line: str) -> tuple[str, str]:
+    """An owner's line as an answer: its date and its quoted answer, else its words (one answer
+    recorded in two worktrees in different words is the same answer)."""
+    m = re.search(r'["“]([^"”]+)["”]', line)
+    return line[2:12], " ".join((m.group(1) if m else line[13:]).split()).lower()
+
+
+def header(text: str, name: str) -> str:
+    _, fields, _ = _parts(text)
+    return next((v.strip() for k, v in fields if k == name), "")
+
+
+def is_question(text: str) -> bool:
+    return header(text, "status") == "blocked" and header(text, "blocker").lower().startswith("owner:")
+
+
+def answered(text: str) -> str:
+    """Why the entry's question is already answered, or "" (rule a in the docstring)."""
+    h = history(text)
+    if h and OWNER_LINE.match(h[-1]) and any(BLOCKED_LINE.match(l) for l in h[:-1]):
+        return "answered: the owner's answer is its last history line, after the question"
+    return ""
+
+
+def integration_branch() -> str:
+    if os.environ.get("TRACKER_INTEGRATION"):
+        return os.environ["TRACKER_INTEGRATION"]
+    head = _git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    if head:
+        return head.removeprefix("refs/remotes/origin/")
+    for b in (_git("config", "init.defaultBranch"), "main", "master"):
+        if b and _git("rev-parse", "--verify", "--quiet", f"refs/heads/{b}"):
+            return b
+    return "main"
+
+
+def live_entries() -> tuple[dict, dict]:
+    """Every worktree's tracker: ({id: (path, text)} from the copy changed last, unless it is behind the
+    integration branch's on the owner's answers (rule b); {id: (path, text, why)} for copies set aside)."""
+    trees, cur = [], None
+    for line in _git("worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            cur = [Path(line[9:]), None]
+            trees.append(cur)
+        elif line.startswith("branch ") and cur is not None:
+            cur[1] = line[7:].removeprefix("refs/heads/")
+    if not any(t == ROOT for t, _ in trees):
+        trees.append([ROOT, None])
+    integ = integration_branch()
+    best, home = {}, {}
+    for tree, branch in trees:
+        for p in (tree / "tracker").glob("*.md"):
+            m = ENTRY_FILE.match(p.name)
+            if not m:
+                continue
+            try:
+                t = p.stat().st_mtime
+            except OSError:
+                continue
+            if branch == integ:
+                home[m.group(1)] = (p, None)
+            if m.group(1) not in best or t > best[m.group(1)][0]:
+                best[m.group(1)] = (t, p)
+    if not any(b == integ for _, b in trees):  # no worktree on it: its committed copies
+        for name in _git("ls-tree", "--name-only", f"refs/heads/{integ}", "tracker/").splitlines():
+            m = ENTRY_FILE.match(Path(name).name)
+            if m:
+                home[m.group(1)] = (Path(f"{integ}:{name}"), f"refs/heads/{integ}:{name}")
+    out, stale = {}, {}
+    for i, (_, p) in best.items():
+        try:
+            text = p.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        hp, blob = home.get(i, (None, None))
+        if hp is not None and hp != p:
+            try:
+                htext = _git("show", blob) if blob else hp.read_text(encoding="utf-8")
+            except OSError:
+                htext = ""
+            mine = {answer_key(l) for l in history(text) if OWNER_LINE.match(l)}
+            missed = [l for l in history(htext) if OWNER_LINE.match(l) and answer_key(l) not in mine]
+            if missed:
+                stale[i] = (p, text, f"behind {integ}'s copy, which records {missed[-1][2:120]}")
+                p, text = hp, htext
+        out[i] = (p, text)
+    return out, stale
+
+
+def questions(settled=None) -> list[dict]:
+    """The owner's open questions; those set aside as answered go to `settled`."""
+    es, stale = live_entries()
+    out = []
+    for i, (p, t) in sorted(es.items()):
+        if is_question(t):
+            ask = header(t, "blocker")[6:].strip()
+            why = answered(t)
+            if not why:
+                head = HEADER.match(t.split("\n", 1)[0])
+                out.append({"id": i, "title": head.group(2) if head else "", "ask": ask, "path": str(p)})
+                continue
+        elif i in stale and is_question(stale[i][1]):
+            p, t, why = stale[i]
+            ask = header(t, "blocker")[6:].strip()
+        else:
+            continue
+        if settled is not None:
+            settled.append({"id": i, "ask": ask, "path": str(p), "why": why})
+    return out
+
+
+def asked_key(q: dict) -> str:
+    return f"{q['id']} {hashlib.sha256(' '.join(q['ask'].split()).lower().encode()).hexdigest()[:12]}"
+
+
+def user_away() -> bool:
+    """The away guard (hooks/away-guard.py) says the user last wrote AWAY_GUARD_MIN minutes ago or more: the
+    dialog would be refused, so the questions wait, not marked raised, for the first stop after they write."""
+    state = Path(os.environ.get("AWAY_GUARD_STATE", Path.home() / ".claude" / "away-guard.json"))
+    try:
+        t = float(json.loads(state.read_text())["t"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return time.time() - t >= 60 * float(os.environ.get("AWAY_GUARD_MIN", "30"))
+
+
+def stop() -> int:
+    """Stop hook: ends the turn once with the owner's questions not raised before (silent on any error)."""
+    try:
+        if not DIR.is_dir():
+            return 0
+        settled = []
+        qs = questions(settled)
+        memory = _state("TRACKER_ASKED", "tracker-asked")
+        seen = set(memory.read_text().splitlines()) if memory.exists() else set()
+        for x in settled:  # would have gone up again: logged once per entry and question
+            slip("asked twice", f"suppressed: {x['why']}; the question: {x['ask'][:120]} ({x['path']})", at=x["id"], once=True)
+        new = [q for q in qs if asked_key(q) not in seen]
+        if not new or user_away():
+            return 0
+        memory.parent.mkdir(parents=True, exist_ok=True)
+        memory.write_text("".join(f"{k}\n" for k in sorted(seen | {asked_key(q) for q in new})))
+        try:  # one line per block, for pruning (README, "Pruning")
+            with open(Path.home() / ".claude" / "toolkit-hits.log", "a") as log:
+                log.write(f"{datetime.date.today().isoformat()}\towner-questions\t{' '.join(q['id'] for q in new)}\n")
+        except OSError:
+            pass
+        print(json.dumps({"decision": "block", "reason": "The owner's queue has new questions: ask them now (the "
+                          "recommended answer first), then carry on. " + "; ".join(f"{q['id']} {q['title']}: {q['ask']}" for q in new)}))
+    except Exception:
+        pass
+    return 0
+
+
+def slip_cli(args: list[str]) -> int:
+    at = ""
+    if "--at" in args:
+        k = args.index("--at")
+        at = args[k + 1] if k + 1 < len(args) else ""
+        args = args[:k] + args[k + 2:]
+    if len(args) < 2 or not args[0].strip() or not " ".join(args[1:]).strip():
+        print('usage: tracker.py slip KIND DETAIL [--at ID|FILE]   (KIND e.g. "owner correction", "agent report wrong")')
+        return 2
+    row = slip(args[0], " ".join(args[1:]), at=at)
+    print(f"{_state('TRACKER_SLIPS', 'tracker-slips.jsonl')}: {json.dumps(row) if row else 'not written'}")
+    return 0 if row else 1
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args[:1] == ["check"]:
@@ -219,6 +461,16 @@ if __name__ == "__main__":
         sys.exit(merge(args[1], args[2], args[3]))
     elif args[:1] == ["list"]:
         show(args[1:])
+    elif args[:1] == ["questions"]:
+        aside = []
+        for q in questions(aside):
+            print(f"{q['id']}  {q['title']}: {q['ask']}")
+        for x in aside:
+            print(f"({x['id']} set aside: {x['why']})")
+    elif args[:1] == ["stop"]:
+        sys.exit(stop())
+    elif args[:1] == ["slip"]:
+        sys.exit(slip_cli(args[1:]))
     else:
         print(__doc__)
         sys.exit(2)

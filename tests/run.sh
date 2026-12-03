@@ -4,6 +4,7 @@ set -u
 # Run from a git hook, git's variables point at the committing repository: the tests' own git calls
 # (git -C "$repo" init/add/commit) would act on it. Each git call here names its folder instead.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
+unset TRACKER_INTEGRATION TRACKER_SLIPS TRACKER_ASKED AWAY_GUARD_STATE AWAY_GUARD_MIN   # the tracker's own state files stay in the test folders
 cd "$(dirname "$0")/.."
 fail=0
 ok() { echo "ok    $1"; }
@@ -82,6 +83,76 @@ g4 checkout -qb b HEAD~1; sed -i 's/^status: in-progress/status: wontfix/' "$m";
 if g4 merge -q --no-edit a >/dev/null 2>&1; then bad "tracker merge: a field changed on both sides merged silently"
 else [ "$(grep -c '^status:' "$m")" = 2 ] && ok "tracker merge: a field changed on both sides stops, both lines kept" || bad "tracker merge clash: $(cat "$m")"; fi
 rm -rf "$r4"
+
+# tracker.py stop, the owner-question Stop hook, replaying two slips where an answered question went up
+# again (tests/fixtures/questions), in a repository with a worktree beside main, as the hook finds them.
+# Each "not raised" check also needs a control question raised in the same run and the slip logged.
+q=$(mktemp -d); qh=$(mktemp -d); mkdir -p "$qh/.claude"; fx="$PWD/tests/fixtures/questions"
+gq() { git -C "$q/main" -c user.email=t@t -c user.name=t "$@"; }
+mkdir -p "$q/main"; gq init -q -b main; gq commit -q --allow-empty -m base; gq worktree add -q "$q/wt" -b work
+mkdir -p "$q/main/tracker" "$q/wt/tracker"
+qstop() { (cd "$q/main" && HOME=$qh python3 "$OLDPWD/tracker/tracker.py" stop < /dev/null); }
+qslips() { cat "$q/main/.git/tracker-slips.jsonl" 2>/dev/null; }
+qnew() {  # qnew TREE ID QUESTION [HISTORY-LINES]: a blocked entry asking the owner QUESTION
+    printf '# %s A thing\nkind: change\nstatus: blocked\nreported: 2026-12-01, t\nblocker: owner: %s\n\n## History\n- 2026-12-01 open: reported by t\n%b' \
+        "$2" "$3" "${4:-}" > "$q/$1/tracker/$2-x.md"; }
+# Slip 1: answered, the answer recorded as the last history line, the blocker left as "owner: <next step>".
+cp "$fx/T-041-answered.md" "$q/main/tracker/T-041-x.md"; cp "$fx/T-043-answered.md" "$q/main/tracker/T-043-x.md"
+qnew main T-050 "Which colour?"
+out=$(qstop); c=$?; out2=$(qstop)
+[ $c = 0 ] && echo "$out" | grep -q '"decision": "block"' && echo "$out" | grep -q "T-050 A thing: Which colour?" \
+  && ! echo "$out" | grep -q "T-04[13]" && [ -z "$out2" ] \
+  && [ "$(qslips | grep -c '"kind": "asked twice"')" = 2 ] && qslips | grep -q '"at": "T-041".*suppressed: answered.*create an account' \
+  && qslips | grep -q '"at": "T-043"' \
+  && ok "owner questions: answered entries not raised again, the slip logged once each; a new one raised once" \
+  || bad "owner questions, answered entries: [$out] [$out2] $(qslips)"
+# Slip 2: a worktree's copy, newer, still blocked on a question main's copy records the answer to.
+cp "$fx/T-032-integration.md" "$q/main/tracker/T-032-x.md"; touch -t 202601010000 "$q/main/tracker/T-032-x.md"
+cp "$fx/T-032-worktree-stale.md" "$q/wt/tracker/T-032-x.md"
+qnew wt T-051 "Ship on Friday?"   # filed only in the worktree
+# Main records an answer; the worktree records the same answer in its own words, then asks anew.
+qnew main T-052 "A or B?" '- 2026-12-01 blocked: A or B?\n- 2026-12-02 owner: "A": take A\n'
+sed -i 's/^status: blocked/status: in-progress/' "$q/main/tracker/T-052-x.md"; touch -t 202601010000 "$q/main/tracker/T-052-x.md"
+qnew wt T-052 "E or F?" '- 2026-12-01 blocked: A or B?\n- 2026-12-02 owner: "A" (in the agent'"'"'s words)\n- 2026-12-02 stage B: E and F left\n- 2026-12-02 blocked: E or F?\n'
+out=$(qstop); out2=$(qstop); list=$(cd "$q/main" && python3 "$OLDPWD/tracker/tracker.py" questions)
+echo "$out" | grep -q "T-051 A thing: Ship on Friday?" && echo "$out" | grep -q "T-052 A thing: E or F?" \
+  && ! echo "$out" | grep -q "T-032" && [ -z "$out2" ] && ! echo "$list" | grep -q "^T-032" \
+  && qslips | grep -q "\"at\": \"T-032\".*suppressed: behind main's copy, which records 2026-12-02 owner: \\\\\"Both fixes, restate 5\\\\\".*wt/tracker/T-032-x.md" \
+  && ok "owner questions: a stale worktree copy not raised (main's answer stands); new ones in a worktree raised once" \
+  || bad "owner questions, stale worktree copy: [$out] [$out2] [$list] $(qslips)"
+# The gap closed: a second question on an entry raised before goes up too, once.
+qnew main T-060 "Red or blue?"; out1=$(qstop)
+qnew main T-060 "Matte or gloss?" '- 2026-12-01 blocked: Red or blue?\n- 2026-12-02 owner: "Red"\n- 2026-12-02 painted red\n- 2026-12-02 blocked: Matte or gloss?\n'
+out2=$(qstop); out3=$(qstop)
+echo "$out1" | grep -q "T-060 A thing: Red or blue?" && echo "$out2" | grep -q "T-060 A thing: Matte or gloss?" && [ -z "$out3" ] \
+  && ok "owner questions: a second question on an entry asked before is raised once" \
+  || bad "owner questions, second question: [$out1] [$out2] [$out3]"
+grep -q "owner-questions	.*T-050" "$qh/.claude/toolkit-hits.log" && ok "owner questions: each block logged" || bad "owner questions hit log"
+# The user away (the away guard's record an hour old): the dialog would be refused, so the question
+# waits, not marked raised, and goes up once they write again.
+qnew main T-070 "Now or later?"; echo "{\"t\": $(( $(date +%s) - 3600 ))}" > "$qh/.claude/away-guard.json"
+out1=$(qstop); echo "{\"t\": $(date +%s)}" > "$qh/.claude/away-guard.json"; out2=$(qstop)
+[ -z "$out1" ] && echo "$out2" | grep -q "T-070 A thing: Now or later?" \
+  && ok "owner questions: wait while the user is away, raised when they write" || bad "owner questions, user away: [$out1] [$out2]"
+gq worktree remove --force "$q/wt"; rm -rf "$q" "$qh"
+# Outside a repository with a tracker, the hook says nothing and never fails a session.
+out=$(cd "$(mktemp -d)" && HOME=$(mktemp -d) python3 "$OLDPWD/tracker/tracker.py" stop < /dev/null); c=$?
+[ $c = 0 ] && [ -z "$out" ] && ok "owner questions: silent without a tracker" || bad "owner questions without a tracker: $c $out"
+
+# tracker.py slip: one valid JSON line (UTC time, kind, entry, the detail on one line); no detail: usage.
+sd=$(mktemp -d)
+TRACKER_SLIPS="$sd/s.jsonl" python3 tracker/tracker.py slip "owner correction" "a claim passed on
+   unchecked" --at T-032 >/dev/null; c=$?
+TRACKER_SLIPS="$sd/s.jsonl" python3 tracker/tracker.py slip "agent report wrong" >/dev/null 2>&1; c2=$?
+[ $c = 0 ] && [ $c2 = 2 ] && python3 - "$sd/s.jsonl" <<'EOF' && ok "tracker slip appends one valid line" || bad "tracker slip: $c $c2 $(cat "$sd/s.jsonl")"
+import json, re, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+assert len(rows) == 1 and list(rows[0]) == ["t", "kind", "at", "detail"], rows
+r = rows[0]
+assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", r["t"]) and r["kind"] == "owner correction" and r["at"] == "T-032"
+assert r["detail"] == "a claim passed on unchecked", r
+EOF
+rm -rf "$sd"
 
 # The pre-commit framework hook points at an executable tracker.
 grep -q "entry: tracker/tracker.py check" .pre-commit-hooks.yaml && [ -x tracker/tracker.py ] \
@@ -250,6 +321,8 @@ pcc data/x.txt "x" && bad "pre-commit: NEVER_COMMIT path committed" || { grep -q
 pcc t.sh 'set -euo pipefail\nls | grep -q x' && bad "pre-commit: grep -q under pipefail committed" || { grep -q "shell lint" "$pc/err" && ok "pre-commit: grep -q under pipefail refused" || bad "pre-commit lint: $(cat "$pc/err")"; }
 pcc u.sh 'set -euo pipefail\n[ "$(ls | grep -c x)" -gt 0 ]\nls | grep -q y  # pipefail-ok' && pcc v.sh 'set -u\nls | grep -q x' \
     && ok "pre-commit: grep -c, a marked line, and grep -q without pipefail pass" || bad "pre-commit lint false positive: $(cat "$pc/err")"
+[ "$(grep -c '"kind": "commit refused"' "$pc/.git/tracker-slips.jsonl" 2>/dev/null)" = 4 ] \
+    && ok "pre-commit: each refusal a line in the slip log (in the git folder by default)" || bad "pre-commit slips: $(cat "$pc/.git/tracker-slips.jsonl" 2>&1)"
 rm -rf "$pc"
 
 tests/sanitize.sh || fail=1
