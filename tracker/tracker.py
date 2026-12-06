@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A bug and change tracker in the repository: one Markdown file per entry in tracker/.
 
-    tracker.py list [STATUS...]   entries by status (default: all but verified/wontfix)
+    tracker.py list [STATUS...|all]   entries by status (default: all but verified/wontfix)
     tracker.py new bug|change "Title" [reported-by]
     tracker.py check              fails on a bad entry (run it before every commit)
     tracker.py merge BASE OURS THEIRS   git merge driver for tracker/*.md (see below)
@@ -140,14 +140,20 @@ def check() -> int:
     return 1 if bad else 0
 
 
-def show(statuses: list[str]) -> None:
-    rows = [e for e in entries() if (e.get("status") in statuses if statuses else e.get("status") not in CLOSED)]
+def show(statuses: list[str]) -> int:
+    unknown = [s for s in statuses if s not in STATUSES and s != "all"]
+    if unknown:
+        print(f"tracker.py list: unknown status: {', '.join(unknown)} (one of {', '.join(STATUSES)}, or all)", file=sys.stderr)
+        return 2
+    every = "all" in statuses
+    rows = [e for e in entries() if every or (e.get("status") in statuses if statuses else e.get("status") not in CLOSED)]
     # Regressions first, then by status in workflow order.
     rows.sort(key=lambda e: (-e["reopened"], STATUSES.index(e["status"]) if e.get("status") in STATUSES else 9, e["id"]))
     for e in rows:
         flag = f" REOPENED x{e['reopened']}" if e["reopened"] else ""
         extra = f"  [blocked: {e.get('blocker')}]" if e.get("status") == "blocked" else ""
         print(f"{e['id']}  {e.get('status', '?'):<11} {e.get('kind', '?'):<6} {e['title']}{flag}{extra}")
+    return 0
 
 
 def taken_elsewhere() -> list[int]:
@@ -460,7 +466,7 @@ if __name__ == "__main__":
     elif args[:1] == ["merge"] and len(args) == 4:
         sys.exit(merge(args[1], args[2], args[3]))
     elif args[:1] == ["list"]:
-        show(args[1:])
+        sys.exit(show(args[1:]))
     elif args[:1] == ["questions"]:
         aside = []
         for q in questions(aside):

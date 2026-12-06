@@ -7,12 +7,21 @@
 # Optional, per repository (environment, or set the defaults below):
 #   NEVER_COMMIT         regex of paths that must never be committed, e.g. '^(data|secrets)/'
 #   SECRET_VALUES_FILE   a gitignored file of live secret values, one per line (test canaries, keys):
-#                        a staged file containing any of them is refused
+#                        a staged file containing any of them is refused. A relative path missing
+#                        here (a gitignored file, in a worktree) is read from the main checkout
+# Also copy pre-merge-commit beside it: a merge without conflicts commits without running pre-commit.
 set -u
 cd "$(git rev-parse --show-toplevel)"
 TRACKER=${TRACKER:-tools/tracker.py}
 NEVER_COMMIT=${NEVER_COMMIT:-}
 SECRET_VALUES_FILE=${SECRET_VALUES_FILE:-}
+if [ -n "$SECRET_VALUES_FILE" ] && [ "${SECRET_VALUES_FILE#/}" = "$SECRET_VALUES_FILE" ] && [ ! -f "$SECRET_VALUES_FILE" ]; then
+    common=$(cd "$(git rev-parse --git-common-dir)" 2>/dev/null && pwd)   # the main checkout's .git
+    [ -n "$common" ] && [ "${common##*/}" = .git ] && [ -f "${common%/*}/$SECRET_VALUES_FILE" ] \
+        && SECRET_VALUES_FILE="${common%/*}/$SECRET_VALUES_FILE"
+fi
+[ -z "$SECRET_VALUES_FILE" ] || [ -f "$SECRET_VALUES_FILE" ] \
+    || echo "secret guard: SECRET_VALUES_FILE $SECRET_VALUES_FILE not found; listed values not checked" >&2
 staged=$(git diff --cached --name-only --diff-filter=ACM)
 touches() { grep -qE "$1" <<< "$staged"; }
 # A refusal is also a line in the tracker's slip log (an older tracker.py without `slip` stays silent).

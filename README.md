@@ -28,7 +28,7 @@ known mistakes but can't prevent mistakes in general.
 
 A small personal toolkit, started in November 2026 and still changing.
 
-- **Tests:** `tests/run.sh` passed on 2026-12-03 on Linux (56 checks), including all bash-guard and
+- **Tests:** `tests/run.sh` passed on 2026-12-06 on Linux (60 checks), including all bash-guard and
   heavy-guard cases and the away guard's. macOS is intended but has no recorded test run.
 - **Effect:** guards log their blocks locally for pruning. The repository publishes no figures on
   how often they fire or how many mistakes they prevent.
@@ -88,7 +88,7 @@ the rules from step 1.
 | `bin/budget-scan.py` | Flags tests that assert a time budget on the wall clock: runners that run files side by side make them fail at random; measure the test's CPU time instead (`process.cpuUsage()`, `time.process_time()`) |
 | `bin/statusline.sh` | A status line that keeps Claude Code's own feed (`~/.cache/claude-statusline.json`) and shows the plan's 5-hour and weekly usage, the model and the effort: `"statusLine": {"type": "command", "command": "~/.claude/bin/statusline.sh"}` |
 | `bin/usage-advisor.py` | What's left of the plan and when it resets, and which `/model` and `/effort` to give a task (`--risk low|medium|high`, `--tries N`, or `--entry` a tracker entry): the expected cost of getting it right, a failed cheaper try and its retry one level up included. `--apply` makes the pick the default for new sessions and prints `claude --resume <session> --model M --effort E` to carry on this conversation with it (a running session changes them only with `/model` and `/effort`) |
-| `tracker/tracker.py`, `tracker/pre-commit` | A bug and change tracker to copy into a project, with its commit hook: the tracker check, a secret guard (staged private keys; optionally `NEVER_COMMIT` paths and the live values listed in `SECRET_VALUES_FILE`), and a shell lint refusing `\| grep -q` in scripts that set `pipefail` (grep exits early, the writer dies of SIGPIPE, the pipeline reports 141) |
+| `tracker/tracker.py`, `tracker/pre-commit`, `tracker/pre-merge-commit` | A bug and change tracker to copy into a project, with its commit hook: the tracker check, a secret guard (staged private keys; optionally `NEVER_COMMIT` paths and the live values listed in `SECRET_VALUES_FILE`, a relative path read from the main checkout when a worktree lacks the gitignored file), and a shell lint refusing `\| grep -q` in scripts that set `pipefail` (grep exits early, the writer dies of SIGPIPE, the pipeline reports 141); `pre-merge-commit` runs the same checks on a merge without conflicts, which never runs pre-commit |
 | `hooks/sync-toolkit.sh` | Refreshes these files from GitHub at the start of each session |
 
 It also adds four hooks to `~/.claude/settings.json`, keeping everything already there (a backup is
@@ -214,12 +214,13 @@ checks its patterns against the cases there):
 
 ## The tracker
 
-Copy `tracker/tracker.py` to `tools/tracker.py` and `tracker/pre-commit` to `.githooks/pre-commit`
-in a project, then `git config core.hooksPath .githooks`.
+Copy `tracker/tracker.py` to `tools/tracker.py`, and `tracker/pre-commit` and
+`tracker/pre-merge-commit` (a merge without conflicts never runs pre-commit) to `.githooks/` in a
+project, then `git config core.hooksPath .githooks`.
 
 ```bash
 python3 tools/tracker.py new bug "Login fails after timeout" owner   # numbered past every branch and worktree
-python3 tools/tracker.py list            # open work; reopened entries first
+python3 tools/tracker.py list            # open work; reopened entries first (`list all`: every entry; an unknown status fails)
 python3 tools/tracker.py check           # run by the pre-commit hook
 ```
 

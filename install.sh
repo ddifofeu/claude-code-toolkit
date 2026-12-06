@@ -7,7 +7,7 @@
 #
 # Puts in ~/.claude: CLAUDE.md (the working rules; an existing one is kept as CLAUDE.md.bak-*),
 # bin/procs.sh, bin/supervise.sh, bin/budget-scan.py, bin/statusline.sh, bin/usage-advisor.py, hooks/bash-guards.py, hooks/heavy-guard.py,
-# tracker/tracker.py and tracker/pre-commit, and the sync script. Adds four hooks to
+# tracker/tracker.py, tracker/pre-commit and tracker/pre-merge-commit, and the sync script. Adds four hooks to
 # ~/.claude/settings.json, keeping all else (backup first): SessionStart refreshes the files from
 # GitHub; PreToolUse (Bash) runs the guard and the heavy-step guard (which allows everything until
 # ~/.claude/heavy-guard.json exists); Stop runs the promise guard.
@@ -39,6 +39,7 @@ if [ -n "$here" ] && [ -f "$here/hooks/bash-guards.py" ]; then   # from a clone
     install -m 644 "$here/hooks/heavy-guard.cases.json" ~/.claude/hooks/heavy-guard.cases.json
     install -m 755 "$here/tracker/tracker.py" ~/.claude/tracker/tracker.py
     install -m 755 "$here/tracker/pre-commit" ~/.claude/tracker/pre-commit
+    install -m 755 "$here/tracker/pre-merge-commit" ~/.claude/tracker/pre-merge-commit
     install -m 755 "$here/sync.sh" ~/.claude/hooks/sync-toolkit.sh
 else                                                          # piped from curl
     [ -f ~/.claude/CLAUDE.md ] && cp ~/.claude/CLAUDE.md ~/.claude/CLAUDE.md.bak-$stamp

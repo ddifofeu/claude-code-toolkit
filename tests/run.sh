@@ -325,6 +325,39 @@ pcc u.sh 'set -euo pipefail\n[ "$(ls | grep -c x)" -gt 0 ]\nls | grep -q y  # pi
     && ok "pre-commit: each refusal a line in the slip log (in the git folder by default)" || bad "pre-commit slips: $(cat "$pc/.git/tracker-slips.jsonl" 2>&1)"
 rm -rf "$pc"
 
+# The secret guard from a worktree: SECRET_VALUES_FILE is relative and gitignored, so it exists only
+# in the main checkout (the guard skipped silently). And a merge without conflicts, which never runs
+# pre-commit: pre-merge-commit runs it. Hooks and tracker are committed so the worktree has them.
+pw=$(mktemp -d); gw() { git -C "$pw/main" -c user.email=t@t -c user.name=t "$@"; }
+mkdir -p "$pw/main/.githooks" "$pw/main/tools"; gw init -q -b main
+cp tracker/pre-commit tracker/pre-merge-commit "$pw/main/.githooks/" 2>/dev/null; cp tracker/tracker.py "$pw/main/tools/"
+printf '.secret-values\n' > "$pw/main/.gitignore"; printf 'LIVE-CANARY-0123456789\n' > "$pw/main/.secret-values"
+gw config core.hooksPath .githooks; gw add -A; gw commit -qm base >/dev/null 2>&1
+gw worktree add -q "$pw/wt" -b side
+printf 'it is LIVE-CANARY-0123456789 here\n' > "$pw/wt/notes.md"; git -C "$pw/wt" add notes.md
+(cd "$pw/wt" && SECRET_VALUES_FILE=.secret-values git -c user.email=t@t -c user.name=t commit -qm leak >/dev/null 2>"$pw/err")
+[ $? != 0 ] && grep -q "is in notes.md" "$pw/err" && ok "pre-commit: a listed live value refused from a worktree (values file in the main checkout)" \
+    || bad "pre-commit from a worktree: $(cat "$pw/err")"
+# The side branch gets the value in with the guard off; merging it into main with the guard on is refused.
+(cd "$pw/wt" && git -c user.email=t@t -c user.name=t commit -qm leak >/dev/null 2>&1)
+head=$(gw rev-parse HEAD)
+(cd "$pw/main" && SECRET_VALUES_FILE=.secret-values git -c user.email=t@t -c user.name=t merge -q --no-ff --no-edit side >/dev/null 2>"$pw/err"); c=$?
+[ $c != 0 ] && grep -q "is in notes.md" "$pw/err" && [ "$(gw rev-parse HEAD)" = "$head" ] \
+    && ok "pre-merge-commit: a merge bringing a listed live value refused" || bad "pre-merge-commit: $c $(cat "$pw/err")"
+gw merge --abort 2>/dev/null; gw worktree remove --force "$pw/wt"; rm -rf "$pw"
+
+# tracker.py list: `all` lists every entry, closed ones included; an unknown status is an error.
+tl=$(mktemp -d); git -C "$tl" init -q; mkdir -p "$tl/tracker"
+printf '# T-001 Open one\nkind: bug\nstatus: open\n' > "$tl/tracker/T-001-x.md"
+printf '# T-002 Done one\nkind: bug\nstatus: verified\n' > "$tl/tracker/T-002-x.md"
+tlist() { (cd "$tl" && python3 "$OLDPWD/tracker/tracker.py" list "$@"); }
+out=$(tlist); all=$(tlist all)
+echo "$out" | grep -q "^T-001" && ! echo "$out" | grep -q "^T-002" && echo "$all" | grep -q "^T-001" && echo "$all" | grep -q "^T-002" \
+    && ok "tracker list all: every entry, closed ones included" || bad "tracker list all: [$out] [$all]"
+err=$(tlist bogus 2>&1 >/dev/null); c=$?
+[ $c != 0 ] && echo "$err" | grep -q "unknown status: bogus" && ok "tracker list: an unknown status fails with a message" || bad "tracker list bogus: $c [$err]"
+rm -rf "$tl"
+
 tests/sanitize.sh || fail=1
 
 [ $fail = 0 ] && echo "all passed" || { echo "failures"; exit 1; }
