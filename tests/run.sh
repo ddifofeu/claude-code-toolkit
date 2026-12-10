@@ -429,9 +429,45 @@ mkdir -p "$dh/fakebin"; printf '#!/bin/bash\nn=0; while [ "${1#-}" != "$1" ]; do
 echo "otherhost:$dh/p2" > "$dh/.claude/toolkit-projects"
 out=$(cd "$dh/p3" && HOME=$dh PATH="$dh/fakebin:$PATH" bash "$OLDPWD/bin/toolkit-drift.sh" 2>&1)
 echo "$out" | grep -q "otherhost:$dh/p2: .githooks/pre-commit differs" && ok "toolkit-drift: a HOST:PATH project is checked over ssh" || bad "toolkit-drift ssh: [$out]"
+# The other machine's own install: commits there are checked against it, so an older one is brought up
+# to date (its sync run over ssh), and a current one is left alone.
+mkdir -p "$dh/remote/.claude/tracker" "$dh/.claude/hooks"; cp tracker/tracker.py "$dh/remote/.claude/tracker/"
+sed -i "s/^# toolkit-version: .*/# toolkit-version: 0000000001/" "$dh/remote/.claude/tracker/tracker.py"
+printf '#!/bin/bash\necho synced > "$HOME/.claude/synced"\n' > "$dh/.claude/hooks/sync-toolkit.sh"
+sed -i 's|^exec "\$@"$|HOME=${FAKE_REMOTE_HOME:-$HOME} exec "$@"|' "$dh/fakebin/ssh"
+out=$(cd "$dh/p3" && HOME=$dh FAKE_REMOTE_HOME=$dh/remote PATH="$dh/fakebin:$PATH" bash "$OLDPWD/bin/toolkit-drift.sh" 2>&1)
+[ -f "$dh/remote/.claude/synced" ] && echo "$out" | grep -q "otherhost: toolkit install updated" && ok "toolkit-drift: an older install on the other machine is synced" || bad "toolkit-drift remote install: [$out]"
+rm -f "$dh/remote/.claude/synced"; cp tracker/tracker.py "$dh/remote/.claude/tracker/"
+out=$(cd "$dh/p3" && HOME=$dh FAKE_REMOTE_HOME=$dh/remote PATH="$dh/fakebin:$PATH" bash "$OLDPWD/bin/toolkit-drift.sh" 2>&1)
+[ ! -f "$dh/remote/.claude/synced" ] && ! echo "$out" | grep -q "install updated" && ok "toolkit-drift: a current install elsewhere is left alone" || bad "toolkit-drift current remote: [$out]"
 rm -rf "$dh"
 grep -q "bin/toolkit-drift.sh" sync.sh && grep -q 'bash ~/.claude/bin/toolkit-drift.sh' sync.sh && grep -q "bin/toolkit-drift.sh" install.sh \
     && ok "toolkit-drift: synced, installed, and run at session start" || bad "toolkit-drift not wired into sync.sh/install.sh"
+
+# Behind the toolkit: the tracker and both hooks carry one stamp, `# toolkit-version: YYYYMMDDNN`. The
+# tracker check (so every commit) fails while the installed toolkit (~/.claude/tracker) has a newer one
+# than the project's copies: a project can't commit while behind. Copies had fallen weeks behind.
+stamp() { sed -n 's/^# toolkit-version: \([0-9]\{10\}\)$/\1/p' "$1" | head -1; }
+v=$(stamp tracker/tracker.py)
+[ -n "$v" ] && [ "$(stamp tracker/pre-commit)" = "$v" ] && [ "$(stamp tracker/pre-merge-commit)" = "$v" ] \
+    && ok "toolkit-version: one stamp on the tracker and both hooks ($v)" || bad "toolkit-version stamps differ or missing"
+# A change to any of the three needs a new stamp (else installed copies would not count as newer).
+if git rev-parse -q --verify HEAD >/dev/null && [ -n "$(git diff HEAD -- tracker/tracker.py tracker/pre-commit tracker/pre-merge-commit)" ]; then
+    old=$(git show HEAD:tracker/tracker.py | sed -n 's/^# toolkit-version: \([0-9]\{10\}\)$/\1/p' | head -1)
+    [ -n "$v" ] && [ "$v" != "$old" ] && ok "toolkit-version: changed files carry a new stamp" || bad "toolkit-version: tracker files changed, stamp still ${old:-none}: bump it"
+fi
+bh=$(mktemp -d); mkdir -p "$bh/home/.claude/tracker" "$bh/p/tools" "$bh/p/.githooks" "$bh/p/tracker"; git -C "$bh/p" init -q
+cp tracker/tracker.py "$bh/p/tools/"; cp tracker/pre-commit tracker/pre-merge-commit "$bh/p/.githooks/"; git -C "$bh/p" config core.hooksPath .githooks
+bchk() { (cd "$bh/p" && HOME=$bh/home python3 tools/tracker.py check 2>&1); }
+bchk >/dev/null && ok "toolkit-version: no installed toolkit, no complaint" || bad "toolkit-version without install: $(bchk)"
+cp tracker/tracker.py tracker/pre-commit tracker/pre-merge-commit "$bh/home/.claude/tracker/"
+bchk >/dev/null && ok "toolkit-version: copies equal to the install pass" || bad "toolkit-version equal: $(bchk)"
+for f in tracker.py pre-commit pre-merge-commit; do sed -i "s/^# toolkit-version: .*/# toolkit-version: 9999123199/" "$bh/home/.claude/tracker/$f"; done
+out=$(bchk) && bad "toolkit-version: a project behind the install passed" || { echo "$out" | grep -q "behind the toolkit" && echo "$out" | grep -q "pre-commit" \
+    && ok "toolkit-version: a project behind the install fails the check, naming the files" || bad "toolkit-version behind msg: $out"; }
+printf '#!/bin/bash\necho old\n' > "$bh/home/.claude/tracker/pre-merge-commit"; sed -i "s/^# toolkit-version: .*/# toolkit-version: 0000000001/" "$bh/home/.claude/tracker/tracker.py" "$bh/home/.claude/tracker/pre-commit"
+bchk >/dev/null && ok "toolkit-version: an older or unstamped install never fails a newer project" || bad "toolkit-version older install: $(bchk)"
+rm -rf "$bh"
 
 tests/sanitize.sh || fail=1
 

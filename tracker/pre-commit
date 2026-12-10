@@ -1,4 +1,5 @@
 #!/bin/bash
+# toolkit-version: 2026121101
 # Git pre-commit hook: the tracker check, a secret guard, a shell lint, then your regression tests.
 # Install in a repository: copy to .githooks/pre-commit, `git config core.hooksPath .githooks`,
 # and put tracker.py where TRACKER points (default tools/tracker.py).

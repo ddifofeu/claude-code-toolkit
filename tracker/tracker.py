@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# toolkit-version: 2026121101
 """A bug and change tracker in the repository: one Markdown file per entry in tracker/.
 
     tracker.py list [STATUS...|all]   entries by status (default: all but verified/wontfix)
@@ -148,12 +149,42 @@ def check() -> int:
         for p in problems(e):
             print(f"{e['path'].name}: {p}")
             bad += 1
+    for p in behind_toolkit():
+        print(p)
+        bad += 1
     for key, dates in repeated_workarounds():
         print(f"workaround '{key}' seen {len(dates)} times ({', '.join(dates)}): rule 1, fix it for good. File an "
               f"entry (or reopen one) with the line 'slip: {key}', and a test or guard that makes it the last time")
         bad += 1
     print(f"tracker: {len(ids)} entries, {bad} problem(s)")
     return 1 if bad else 0
+
+
+STAMP = re.compile(r"(?m)^# toolkit-version: (\d{10})$")
+
+
+def _stamp(path: Path) -> int:
+    try:
+        m = STAMP.search(path.read_text(errors="replace"))
+    except OSError:
+        return -1
+    return int(m.group(1)) if m else 0
+
+
+def behind_toolkit() -> list[str]:
+    """This copy of the tracker or the hooks older than the installed toolkit's (~/.claude/tracker): a
+    project can't commit while behind. An older or unstamped install never fails a newer project."""
+    installed = Path.home() / ".claude" / "tracker"
+    hooks = ROOT / (_git("config", "core.hooksPath") or ".githooks")
+    out = []
+    for mine, name in ((Path(__file__).resolve(), "tracker.py"), (hooks / "pre-commit", "pre-commit"),
+                       (hooks / "pre-merge-commit", "pre-merge-commit")):
+        new = _stamp(installed / name)
+        if new > 0 and mine.exists() and new > _stamp(mine):
+            out.append(f"{mine.relative_to(ROOT) if mine.is_relative_to(ROOT) else mine}: behind the toolkit "
+                       f"(installed {new}, this {_stamp(mine) or 'unstamped'}): copy ~/.claude/tracker/{name} over it "
+                       "(a project's own hook part goes in .githooks/pre-commit.local)")
+    return out
 
 
 def workarounds() -> dict[str, list[str]]:

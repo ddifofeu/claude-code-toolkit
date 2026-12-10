@@ -1,4 +1,5 @@
 #!/bin/bash
+# toolkit-version: 2026121101
 # Git pre-merge-commit hook: a merge without conflicts commits without running pre-commit, so a
 # merged branch would skip its checks (the secret guard included). This runs pre-commit for it.
 # Install beside pre-commit: copy to .githooks/pre-merge-commit.

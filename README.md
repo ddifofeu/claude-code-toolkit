@@ -90,7 +90,7 @@ the rules from step 1.
 | `bin/statusline.sh` | A status line that keeps Claude Code's own feed (`~/.cache/claude-statusline.json`) and shows the plan's 5-hour and weekly usage, the model and the effort: `"statusLine": {"type": "command", "command": "~/.claude/bin/statusline.sh"}` |
 | `bin/usage-advisor.py` | What's left of the plan and when it resets, and which `/model` and `/effort` to give a task (`--risk low|medium|high`, `--tries N`, or `--entry` a tracker entry): the expected cost of getting it right, a failed cheaper try and its retry one level up included. `--apply` makes the pick the default for new sessions and prints `claude --resume <session> --model M --effort E` to carry on this conversation with it (a running session changes them only with `/model` and `/effort`) |
 | `tracker/tracker.py`, `tracker/pre-commit`, `tracker/pre-merge-commit` | A bug and change tracker to copy into a project, with its commit hook: the tracker check, a secret guard (staged private keys; optionally `NEVER_COMMIT` paths and the live values listed in `SECRET_VALUES_FILE`, a relative path read from the main checkout when a worktree lacks the gitignored file), and a shell lint refusing `\| grep -q` in scripts that set `pipefail` (grep exits early, the writer dies of SIGPIPE, the pipeline reports 141); `pre-merge-commit` runs the same checks on a merge without conflicts, which never runs pre-commit; a project's own settings and checks go in `.githooks/pre-commit.local`, and the hook raises the open-files soft limit (1024 over ssh broke large test suites) |
-| `bin/toolkit-drift.sh` | Run by the sync at session start: names each project whose copies of the tracker and its hooks differ from the installed toolkit's, for this session's repository and each line of `~/.claude/toolkit-projects` (a path, or `HOST:PATH` reached by ssh); silent when all match. Copies edited in place had fallen behind for weeks |
+| `bin/toolkit-drift.sh` | Run by the sync at session start: names each project whose copies of the tracker and its hooks differ from the installed toolkit's, for this session's repository and each line of `~/.claude/toolkit-projects` (a path, or `HOST:PATH` reached by ssh); silent when all match. For `HOST:PATH` it also brings that machine's own install up to date (commits there are checked against it). Copies edited in place had fallen behind for weeks |
 | `hooks/sync-toolkit.sh` | Refreshes these files from GitHub at the start of each session |
 
 It also adds four hooks to `~/.claude/settings.json`, keeping everything already there (a backup is
@@ -219,7 +219,9 @@ checks its patterns against the cases there):
 Copy `tracker/tracker.py` to `tools/tracker.py`, and `tracker/pre-commit` and
 `tracker/pre-merge-commit` (a merge without conflicts never runs pre-commit) to `.githooks/` in a
 project, then `git config core.hooksPath .githooks`. Keep those copies unchanged, so an update is a
-copy: the project's part goes in `.githooks/pre-commit.local`, which the hook sources first, with its
+copy (the three carry one `# toolkit-version:` stamp, and the tracker check, so every commit, fails
+while the installed toolkit's stamp is newer than the project's copies): the project's part goes in
+`.githooks/pre-commit.local`, which the hook sources first, with its
 settings (`NEVER_COMMIT`, `SECRET_VALUES_FILE`) and a `project_checks` function that runs after the
 toolkit's checks:
 
