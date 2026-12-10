@@ -22,6 +22,8 @@ An entry starts with a header block:
     blocker: what is blocking it, and who must act (required when blocked)
     test: path/to/test_file::text the test contains (required when fixed or verified; several: ; )
     fixed-in: commit (required when fixed or verified)
+    toolkit: proposed | added <commit> | no: <why>   (required when fixed or verified, for entries
+             reported since TRACKER_TOOLKIT_SINCE: would the fix help other projects? rule 3)
 
 then "## History", one dated line per change of status. A fixed entry that breaks again is
 reopened (status back to open, a "reopened" history line), never filed anew.
@@ -53,6 +55,9 @@ for a periodic look at what keeps going wrong. TRACKER_SLIPS names the file; the
 tracker-slips.jsonl in the repository's git folder (shared by its worktrees, never committed), or
 ~/.claude/tracker-slips.jsonl outside a repository. The Stop hook and the pre-commit hook write to it;
 a session logs what only it sees: `tracker.py slip "owner correction" "..." --at T-012`.
+Workarounds: `tracker.py slip workaround "what I did instead" --at KEY`, KEY a short name used each time
+it happens. Once a KEY is logged twice, `check` (so every commit) fails until an entry names it with a
+line `slip: KEY`: the second time gets a persistent fix (rule 1), not another workaround.
 """
 import datetime
 import hashlib
@@ -69,6 +74,10 @@ ROOT = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_outp
 DIR = ROOT / "tracker"
 STATUSES = ["open", "in-progress", "blocked", "fixed", "verified", "wontfix"]
 CLOSED = {"verified", "wontfix"}
+# Rule 3 at each fix: from this date (an entry's reported:), a fixed or verified entry says whether the fix
+# goes to the toolkit. Older entries are left as they are.
+TOOLKIT_SINCE = os.environ.get("TRACKER_TOOLKIT_SINCE", "2026-12-11")
+TOOLKIT_VALUE = re.compile(r"^(proposed\b|added\b|no: \S)")
 HEADER = re.compile(r"^# ([A-Z][A-Z0-9]*-\d{3,}) (.+)$")
 FIELD = re.compile(r"^([a-z-]+): ?(.*)$")
 
@@ -122,6 +131,9 @@ def problems(e: dict) -> list[str]:
                 out.append(f"test file missing: {file.strip()}")
             elif text and text.strip() not in path.read_text():
                 out.append(f"test not found in {file.strip()}: {text.strip()}")
+        if e.get("reported", "")[:10] >= TOOLKIT_SINCE and not TOOLKIT_VALUE.match(e.get("toolkit", "")):
+            out.append("fixed/verified: would this fix help other projects? toolkit: proposed | added <commit>"
+                       " | no: <why> (rule 3: propose it to the owner in one line)")
     return out
 
 
@@ -136,8 +148,36 @@ def check() -> int:
         for p in problems(e):
             print(f"{e['path'].name}: {p}")
             bad += 1
+    for key, dates in repeated_workarounds():
+        print(f"workaround '{key}' seen {len(dates)} times ({', '.join(dates)}): rule 1, fix it for good. File an "
+              f"entry (or reopen one) with the line 'slip: {key}', and a test or guard that makes it the last time")
+        bad += 1
     print(f"tracker: {len(ids)} entries, {bad} problem(s)")
     return 1 if bad else 0
+
+
+def workarounds() -> dict[str, list[str]]:
+    """The slip log's workarounds by key: {key: [dates]}."""
+    found: dict[str, list[str]] = {}
+    path = _state("TRACKER_SLIPS", "tracker-slips.jsonl")
+    if not path.exists():
+        return found
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("kind") == "workaround" and row.get("at"):
+            found.setdefault(row["at"], []).append(str(row.get("t", ""))[:10])
+    return found
+
+
+def repeated_workarounds() -> list[tuple[str, list[str]]]:
+    """Keys seen twice or more that no entry names with a line 'slip: KEY'."""
+    named = set()
+    for e in entries():
+        named.update(re.findall(r"(?m)\bslip: (\S+)", e["path"].read_text()))
+    return [(k, d) for k, d in sorted(workarounds().items()) if len(d) >= 2 and k not in named]
 
 
 def show(statuses: list[str]) -> int:
@@ -452,8 +492,17 @@ def slip_cli(args: list[str]) -> int:
     if len(args) < 2 or not args[0].strip() or not " ".join(args[1:]).strip():
         print('usage: tracker.py slip KIND DETAIL [--at ID|FILE]   (KIND e.g. "owner correction", "agent report wrong")')
         return 2
+    if " ".join(args[0].split()) == "workaround" and not at.strip():
+        print('usage: tracker.py slip workaround DETAIL --at KEY   (KEY: a short name, the same each time it happens)',
+              file=sys.stderr)
+        return 2
     row = slip(args[0], " ".join(args[1:]), at=at)
     print(f"{_state('TRACKER_SLIPS', 'tracker-slips.jsonl')}: {json.dumps(row) if row else 'not written'}")
+    if row and row["kind"] == "workaround":
+        dates = workarounds().get(at, [])
+        if len(dates) >= 2:
+            print(f"workaround '{at}' seen {len(dates)} times: rule 1, fix it for good (the tracker check now"
+                  f" refuses commits until an entry names 'slip: {at}')", file=sys.stderr)
     return 0 if row else 1
 
 

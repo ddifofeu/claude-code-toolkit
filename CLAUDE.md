@@ -13,7 +13,9 @@ Don't add process to a one-off.
 The second time something goes wrong the same way, stop working around it: fix the root cause with
 a script, a guard in the code, or a hook that blocks the bad pattern, and prove it with a test or
 a live trigger, including that it doesn't block legitimate use. Note it where the project lists
-its tools.
+its tools. You won't remember the first time after a context summary: log each workaround when you
+make it, `python3 tools/tracker.py slip workaround "what" --at KEY` (same KEY each time); at the
+second, the tracker check refuses commits until an entry names `slip: KEY`.
 
 Installed with these rules: `~/.claude/bin/procs.sh list|count|kill [-SIG] PATTERN|alive PID...`
 to find or stop processes (never pkill/pgrep/killall: they match the calling shell; a hook refuses
@@ -33,6 +35,7 @@ For projects with ongoing work (a one-off script needs only its test):
   contradicts an earlier decision, say so and let the owner choose.
 
 ## 3. Lessons that apply beyond one project go to the toolkit
+(The tracker check asks each new fix for `toolkit: proposed | added <commit> | no: <why>`.)
 When a fix from rule 1 or 2 would help other projects (not project-specific), propose adding it to
 github.com/ddifofeu/claude-code-toolkit, in one line, and do it on the owner's OK: the tool or guard
 plus a case in its tests (`tests/run.sh` must pass), a line in the README, and a line here only if

@@ -385,6 +385,54 @@ if [ "$want" -gt 256 ]; then
 fi
 rm -rf "$pl"
 
+# Rule 3 at each fix: an entry reported since TOOLKIT_SINCE needs `toolkit:` (proposed, added <commit>,
+# or no: <why>) once fixed. Fixes that would help other projects were kept in one project, unproposed.
+tk=$(mktemp -d); git -C "$tk" init -q; mkdir -p "$tk/tracker" "$tk/tests"; echo 'def test_x(): assert True' > "$tk/tests/test_x.py"
+tke() { printf '# T-001 x\nkind: bug\nstatus: fixed\nreported: %s, t\nblocker: -\ntest: tests/test_x.py::test_x\nfixed-in: abc\n%s' "$1" "$2" > "$tk/tracker/T-001-x.md"; }
+tkc() { (cd "$tk" && TRACKER_TOOLKIT_SINCE=2026-06-01 python3 "$OLDPWD/tracker/tracker.py" check 2>&1); }
+tke 2026-07-01 ""; out=$(tkc) && bad "tracker: a fix without toolkit: passed" || { echo "$out" | grep -q "toolkit:" && ok "tracker: a new fix without toolkit: is refused" || bad "tracker toolkit msg: $out"; }
+tke 2026-07-01 "toolkit: maybe later\n"; tkc >/dev/null && bad "tracker: toolkit: with no decision passed" || ok "tracker: toolkit: must be proposed, added or no: <why>"
+for v in "proposed" "added 1a2b3c" "no: only this project's deploy"; do
+    tke 2026-07-01 "toolkit: $v\n"; tkc >/dev/null && ok "tracker: toolkit: $v accepted" || bad "tracker: toolkit: $v refused: $(tkc)"
+done
+tke 2026-05-01 ""; tkc >/dev/null && ok "tracker: an older fix needs no toolkit:" || bad "tracker: older fix refused: $(tkc)"
+rm -rf "$tk"
+
+# Rule 1 by the slip log: a workaround is logged with a key; the second with the same key fails the
+# check until an entry names it (`slip: KEY`), so a repeat can't be worked around again unseen.
+wk=$(mktemp -d); git -C "$wk" init -q; mkdir -p "$wk/tracker"
+wslip() { (cd "$wk" && python3 "$OLDPWD/tracker/tracker.py" slip workaround "$1" --at "$2" 2>&1); }
+wchk() { (cd "$wk" && python3 "$OLDPWD/tracker/tracker.py" check 2>&1); }
+wslip "used DOCKER_BUILDKIT=0" no-buildx >/dev/null; wchk >/dev/null && ok "tracker: one workaround passes" || bad "tracker: one workaround refused: $(wchk)"
+out=$(wslip "again DOCKER_BUILDKIT=0" no-buildx); echo "$out" | grep -q "seen 2 times" && ok "tracker slip: the second workaround says so" || bad "tracker slip second: $out"
+out=$(wchk) && bad "tracker: a repeated workaround passed the check" || { echo "$out" | grep -q "no-buildx" && ok "tracker: a repeated workaround fails the check" || bad "tracker workaround msg: $out"; }
+printf '# T-001 buildx missing\nkind: bug\nstatus: open\nreported: 2026-07-01, t\nblocker: -\ntest: -\nfixed-in: -\n\nslip: no-buildx\n' > "$wk/tracker/T-001-x.md"
+wchk >/dev/null && ok "tracker: an entry naming slip: KEY clears it" || bad "tracker: entry did not clear: $(wchk)"
+out=$(cd "$wk" && python3 "$OLDPWD/tracker/tracker.py" slip workaround "no key" 2>&1); [ $? = 2 ] && ok "tracker slip: a workaround needs --at KEY" || bad "tracker slip no key: $out"
+rm -rf "$wk"
+
+# toolkit-drift.sh (run at session start): names a project whose tracker or hook copies differ from the
+# installed toolkit's; silent when they match or a project has no tracker. Copies had fallen behind.
+dh=$(mktemp -d); mkdir -p "$dh/.claude/tracker" "$dh/p1/tools" "$dh/p1/.githooks" "$dh/p2/tools" "$dh/p2/.githooks" "$dh/p3"
+cp tracker/tracker.py tracker/pre-commit tracker/pre-merge-commit "$dh/.claude/tracker/"
+for p in p1 p2; do cp tracker/tracker.py "$dh/$p/tools/"; cp tracker/pre-commit tracker/pre-merge-commit "$dh/$p/.githooks/"; done
+echo "# local edit" >> "$dh/p2/.githooks/pre-commit"; rm "$dh/p2/.githooks/pre-merge-commit"
+printf '%s\n%s\n# a comment\n%s\n' "$dh/p1" "$dh/p2" "$dh/p3" > "$dh/.claude/toolkit-projects"
+out=$(cd "$dh/p3" && HOME=$dh bash "$OLDPWD/bin/toolkit-drift.sh" 2>&1)
+echo "$out" | grep -q "p2: .githooks/pre-commit differs" && echo "$out" | grep -q "p2: .githooks/pre-merge-commit missing" \
+    && ! echo "$out" | grep -q "p1" && ! echo "$out" | grep -q "p3" && ok "toolkit-drift: names changed and missing copies only" || bad "toolkit-drift: [$out]"
+out=$(cd "$dh/p1" && HOME=$dh bash "$OLDPWD/bin/toolkit-drift.sh" 2>&1; echo "exit $?"); [ "$(echo "$out" | grep -c p2)" = 2 ] && echo "$out" | grep -q "exit 0" \
+    && ok "toolkit-drift: the current project counted once, exit 0" || bad "toolkit-drift cwd: [$out]"
+# HOST:PATH goes over ssh with the script on stdin: a stand-in ssh (honouring -n, as the real one does)
+# runs it here. With -n the script never arrived and drift on another machine went unreported.
+mkdir -p "$dh/fakebin"; printf '#!/bin/bash\nn=0; while [ "${1#-}" != "$1" ]; do [ "$1" = -n ] && n=1; [ "$1" = -o ] && shift; shift; done\nshift\n[ $n = 1 ] && exec "$@" < /dev/null\nexec "$@"\n' > "$dh/fakebin/ssh"; chmod 755 "$dh/fakebin/ssh"
+echo "otherhost:$dh/p2" > "$dh/.claude/toolkit-projects"
+out=$(cd "$dh/p3" && HOME=$dh PATH="$dh/fakebin:$PATH" bash "$OLDPWD/bin/toolkit-drift.sh" 2>&1)
+echo "$out" | grep -q "otherhost:$dh/p2: .githooks/pre-commit differs" && ok "toolkit-drift: a HOST:PATH project is checked over ssh" || bad "toolkit-drift ssh: [$out]"
+rm -rf "$dh"
+grep -q "bin/toolkit-drift.sh" sync.sh && grep -q 'bash ~/.claude/bin/toolkit-drift.sh' sync.sh && grep -q "bin/toolkit-drift.sh" install.sh \
+    && ok "toolkit-drift: synced, installed, and run at session start" || bad "toolkit-drift not wired into sync.sh/install.sh"
+
 tests/sanitize.sh || fail=1
 
 [ $fail = 0 ] && echo "all passed" || { echo "failures"; exit 1; }
