@@ -2,7 +2,10 @@
 # Git pre-commit hook: the tracker check, a secret guard, a shell lint, then your regression tests.
 # Install in a repository: copy to .githooks/pre-commit, `git config core.hooksPath .githooks`,
 # and put tracker.py where TRACKER points (default tools/tracker.py).
-# Add one line per area: `if touches '^src/'; then run "unit tests" make test; fi`.
+# Keep this file the toolkit's, unchanged, so an update is a copy. Your project's part goes in
+# .githooks/pre-commit.local beside it, sourced first: settings (the variables below) and a function
+# `project_checks`, run after the toolkit's checks, with one line per area:
+#     project_checks() { if touches '^src/'; then run "unit tests" make test; fi; }
 #
 # Optional, per repository (environment, or set the defaults below):
 #   NEVER_COMMIT         regex of paths that must never be committed, e.g. '^(data|secrets)/'
@@ -12,6 +15,12 @@
 # Also copy pre-merge-commit beside it: a merge without conflicts commits without running pre-commit.
 set -u
 cd "$(git rev-parse --show-toplevel)"
+# Open files: a shell reached over ssh often has a soft limit of 1024, and a large test suite then fails
+# with "Too many open files" at random. Raise the soft limit to the hard one, at most 65536, never lower.
+nofile=$(ulimit -Hn); { [ "$nofile" = unlimited ] || [ "$nofile" -gt 65536 ]; } && nofile=65536
+[ "$(ulimit -Sn)" != unlimited ] && [ "$(ulimit -Sn)" -lt "$nofile" ] && ulimit -Sn "$nofile" 2>/dev/null
+HOOKS=$(cd "$(dirname "$0")" && pwd)
+[ -f "$HOOKS/pre-commit.local" ] && . "$HOOKS/pre-commit.local"
 TRACKER=${TRACKER:-tools/tracker.py}
 NEVER_COMMIT=${NEVER_COMMIT:-}
 SECRET_VALUES_FILE=${SECRET_VALUES_FILE:-}
@@ -69,6 +78,8 @@ pipefail_lint() {
 }
 run "shell lint" pipefail_lint
 
-# Examples:
+# The project's own checks (pre-commit.local). Examples of its lines:
 # if touches '^(src|tests)/'; then run "unit tests" python3 -m pytest -q; fi
 # if touches '^app/'; then run "unit tests" ./gradlew -q testDebugUnitTest; fi
+if declare -F project_checks >/dev/null; then project_checks; fi
+exit 0

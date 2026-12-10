@@ -88,7 +88,7 @@ the rules from step 1.
 | `bin/budget-scan.py` | Flags tests that assert a time budget on the wall clock: runners that run files side by side make them fail at random; measure the test's CPU time instead (`process.cpuUsage()`, `time.process_time()`) |
 | `bin/statusline.sh` | A status line that keeps Claude Code's own feed (`~/.cache/claude-statusline.json`) and shows the plan's 5-hour and weekly usage, the model and the effort: `"statusLine": {"type": "command", "command": "~/.claude/bin/statusline.sh"}` |
 | `bin/usage-advisor.py` | What's left of the plan and when it resets, and which `/model` and `/effort` to give a task (`--risk low|medium|high`, `--tries N`, or `--entry` a tracker entry): the expected cost of getting it right, a failed cheaper try and its retry one level up included. `--apply` makes the pick the default for new sessions and prints `claude --resume <session> --model M --effort E` to carry on this conversation with it (a running session changes them only with `/model` and `/effort`) |
-| `tracker/tracker.py`, `tracker/pre-commit`, `tracker/pre-merge-commit` | A bug and change tracker to copy into a project, with its commit hook: the tracker check, a secret guard (staged private keys; optionally `NEVER_COMMIT` paths and the live values listed in `SECRET_VALUES_FILE`, a relative path read from the main checkout when a worktree lacks the gitignored file), and a shell lint refusing `\| grep -q` in scripts that set `pipefail` (grep exits early, the writer dies of SIGPIPE, the pipeline reports 141); `pre-merge-commit` runs the same checks on a merge without conflicts, which never runs pre-commit |
+| `tracker/tracker.py`, `tracker/pre-commit`, `tracker/pre-merge-commit` | A bug and change tracker to copy into a project, with its commit hook: the tracker check, a secret guard (staged private keys; optionally `NEVER_COMMIT` paths and the live values listed in `SECRET_VALUES_FILE`, a relative path read from the main checkout when a worktree lacks the gitignored file), and a shell lint refusing `\| grep -q` in scripts that set `pipefail` (grep exits early, the writer dies of SIGPIPE, the pipeline reports 141); `pre-merge-commit` runs the same checks on a merge without conflicts, which never runs pre-commit; a project's own settings and checks go in `.githooks/pre-commit.local`, and the hook raises the open-files soft limit (1024 over ssh broke large test suites) |
 | `hooks/sync-toolkit.sh` | Refreshes these files from GitHub at the start of each session |
 
 It also adds four hooks to `~/.claude/settings.json`, keeping everything already there (a backup is
@@ -216,7 +216,19 @@ checks its patterns against the cases there):
 
 Copy `tracker/tracker.py` to `tools/tracker.py`, and `tracker/pre-commit` and
 `tracker/pre-merge-commit` (a merge without conflicts never runs pre-commit) to `.githooks/` in a
-project, then `git config core.hooksPath .githooks`.
+project, then `git config core.hooksPath .githooks`. Keep those copies unchanged, so an update is a
+copy: the project's part goes in `.githooks/pre-commit.local`, which the hook sources first, with its
+settings (`NEVER_COMMIT`, `SECRET_VALUES_FILE`) and a `project_checks` function that runs after the
+toolkit's checks:
+
+```bash
+# .githooks/pre-commit.local
+NEVER_COMMIT=${NEVER_COMMIT:-'^(data|secrets)/'}
+project_checks() { if touches '^(src|tests)/'; then run "unit tests" python3 -m pytest -q; fi; }
+```
+
+The hook raises the open-files soft limit to the hard one (at most 65536) before it runs anything: a
+shell reached over ssh often has 1024, and a large test suite then fails with "Too many open files".
 
 ```bash
 python3 tools/tracker.py new bug "Login fails after timeout" owner   # numbered past every branch and worktree

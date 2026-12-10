@@ -358,6 +358,33 @@ err=$(tlist bogus 2>&1 >/dev/null); c=$?
 [ $c != 0 ] && echo "$err" | grep -q "unknown status: bogus" && ok "tracker list: an unknown status fails with a message" || bad "tracker list bogus: $c [$err]"
 rm -rf "$tl"
 
+# tracker/pre-commit.local: a project's own settings and checks live beside the hook, so the hook stays
+# the toolkit's file, byte for byte, and updates by copying. Its checks run after the toolkit's.
+# And the open-files limit: a suite run over ssh gets a soft limit of 1024 and fails "Too many open
+# files"; the hook raises the soft limit to the hard one before anything runs.
+pl=$(mktemp -d); git -C "$pl" init -q; git -C "$pl" config user.email t@t; git -C "$pl" config user.name t
+mkdir -p "$pl/.githooks" "$pl/tools"; cp tracker/pre-commit "$pl/.githooks/"; cp tracker/tracker.py "$pl/tools/"
+git -C "$pl" config core.hooksPath .githooks
+cat > "$pl/.githooks/pre-commit.local" <<'LOCAL'
+NEVER_COMMIT=${NEVER_COMMIT:-'^private/'}
+project_checks() {
+    ulimit -Sn > "$(git rev-parse --git-dir)/nofile-seen"
+    if touches '^src/'; then run "unit tests" grep -q pass src/result; fi
+}
+LOCAL
+plc() { mkdir -p "$pl/$(dirname "$1")"; printf '%s\n' "$2" > "$pl/$1"; git -C "$pl" add -f "$1"
+    (cd "$pl" && ulimit -Sn 256 && git commit -qm t >/dev/null 2>"$pl/err"); local r=$?
+    [ $r = 0 ] || git -C "$pl" rm -q --cached -f "$1" >/dev/null; return $r; }
+plc private/x "x" && bad "pre-commit.local: its NEVER_COMMIT ignored" || { grep -q "matches NEVER_COMMIT" "$pl/err" && ok "pre-commit.local: its settings apply" || bad "pre-commit.local settings: $(cat "$pl/err")"; }
+plc src/result "fail" && bad "pre-commit.local: its failing check let the commit through" || { grep -q "FAILED: grep" "$pl/err" && ok "pre-commit.local: its checks run and can refuse" || bad "pre-commit.local check: $(cat "$pl/err")"; }
+plc src/result "pass" && ok "pre-commit.local: a passing check commits" || bad "pre-commit.local pass refused: $(cat "$pl/err")"
+hard=$(ulimit -Hn); seen=$(cat "$pl/.git/nofile-seen" 2>/dev/null); want=65536
+[ "$hard" != unlimited ] && [ "$hard" -lt $want ] && want=$hard
+if [ "$want" -gt 256 ]; then
+    [ "$seen" = "$want" ] && ok "pre-commit: open-files soft limit raised to min(hard, 65536) ($seen)" || bad "pre-commit nofile: soft $seen, want $want"
+fi
+rm -rf "$pl"
+
 tests/sanitize.sh || fail=1
 
 [ $fail = 0 ] && echo "all passed" || { echo "failures"; exit 1; }
