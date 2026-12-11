@@ -311,7 +311,7 @@ pre-commit hook each refusal (`commit refused`), and a session what only it sees
 
 `tests/run.sh` checks the guard cases and its hit log, `procs.sh` against itself, the tracker's
 rejections and merge driver, the owner-question Stop hook (two replayed slips in
-`tests/fixtures/questions`) and the slip log, the pre-commit framework hook, the web-session repo hook, the promise guard, `budget-scan`,
+`tests/fixtures/questions`) and the slip log, the pre-commit framework hook, the web-session repo hook, the promise guard, `budget-scan`, `live-copy-check` (copy, cleanup on timeout and TERM),
 the heavy-step guard (with a fake `ssh` and load, no other machine) and the sanitisation scan.
 
 Tests that run from a git pre-commit hook inherit `GIT_DIR` and `GIT_INDEX_FILE`, so their own git
