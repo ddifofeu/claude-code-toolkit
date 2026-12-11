@@ -204,6 +204,36 @@ rm -f "$d/wall.test.mjs" "$d/test_wall.py"
 python3 bin/budget-scan.py "$d" >/dev/null && ok "budget-scan passes clean tests" || bad "budget-scan on clean tests"
 rm -rf "$d"
 
+# live-copy-check: the check sees a private 0700 copy (and the files named), the live database is never
+# written, the copy is gone afterwards; the command's status comes back; a timeout (124) or a TERM signal
+# stops the command's processes and still removes the copy.
+lc=$(mktemp -d); par="$lc/parent"; mkdir "$par"
+python3 -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('create table t(x)'); c.execute('insert into t values (1)'); c.commit()" "$lc/live.db"
+echo cfg > "$lc/app.toml"
+python3 bin/live-copy-check.py --db "$lc/live.db" --file "$lc/app.toml" --parent "$par" -- sh -c '
+    [ "$(stat -c %a "$COPY_DIR")" = 700 ] && [ -f "$COPY_DIR/app.toml" ] && [ "$COPY_DB" = "$COPY_DIR/live.db" ] &&
+    python3 -c "import sqlite3,os; c=sqlite3.connect(os.environ[\"COPY_DB\"]); assert c.execute(\"select x from t\").fetchone()==(1,); c.execute(\"insert into t values (2)\"); c.commit()" && exit 3'
+code=$?
+n=$(python3 -c "import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute('select count(*) from t').fetchone()[0])" "$lc/live.db")
+[ $code = 3 ] && [ "$n" = 1 ] && [ -z "$(ls -A "$par")" ] \
+    && ok "live-copy-check: a private copy, the live database untouched, the copy removed, the status returned" \
+    || bad "live-copy-check run: code $code, live rows $n, left: $(ls -A "$par")"
+mark="live-copy-test-$$"
+python3 bin/live-copy-check.py --db "$lc/live.db" --timeout 0.5 --parent "$par" -- python3 -c "import time; time.sleep(30)" "$mark" 2>/dev/null
+code=$?; sleep 0.2
+[ $code = 124 ] && [ -z "$(ls -A "$par")" ] && ! bin/procs.sh count "$mark" >/dev/null \
+    && ok "live-copy-check: a timeout stops the check (124) and removes the copy" \
+    || bad "live-copy-check timeout: code $code, left: $(ls -A "$par")"
+python3 bin/live-copy-check.py --db "$lc/live.db" --parent "$par" -- python3 -c "import time; time.sleep(30)" "$mark" & lp=$!
+for _ in $(seq 50); do [ -n "$(ls -A "$par")" ] && bin/procs.sh count "$mark" >/dev/null && break; sleep 0.1; done
+kill -TERM $lp; wait $lp; code=$?; sleep 0.2
+[ $code = 143 ] && [ -z "$(ls -A "$par")" ] && ! bin/procs.sh count "$mark" >/dev/null \
+    && ok "live-copy-check: a TERM signal stops the check and removes the copy" \
+    || bad "live-copy-check TERM: code $code, left: $(ls -A "$par")"
+python3 bin/live-copy-check.py --db "$lc/nope.db" -- true 2>/dev/null; [ $? = 2 ] \
+    && ok "live-copy-check: a missing database is a usage error" || bad "live-copy-check: missing database"
+rm -rf "$lc"
+
 # supervise.sh: the job's code passes through; past the deadline 124; nothing of it outlives it, a
 # detached (setsid) grandchild included; a TERM to the supervisor takes the job down too.
 m="supervise-test-$$"
